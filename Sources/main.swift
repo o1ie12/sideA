@@ -577,6 +577,14 @@ struct Disc: NSViewRepresentable {
     }
 }
 
+extension NSEvent {
+    /// Where this event happened on screen (bottom-left origin), not where the mouse is by now.
+    var screenPoint: NSPoint {
+        guard let cg = cgEvent?.location, let h = NSScreen.screens.first?.frame.height else { return NSEvent.mouseLocation }
+        return NSPoint(x: cg.x, y: h - cg.y)
+    }
+}
+
 // MARK: - Resizing (every edge and corner is a handle, with Mac's resize arrows)
 
 struct Edges: OptionSet {
@@ -664,11 +672,11 @@ final class DragNSView: NSView {
 
         // Follow the mouse until it's released.
         let start = window.frame
-        let origin = NSEvent.mouseLocation
+        let origin = event.screenPoint
         var last = origin
         while let e = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             cursor.set()
-            last = NSEvent.mouseLocation
+            last = e.screenPoint
             window.setFrame(controller.resized(from: start, edges: ed, dx: last.x - origin.x, dy: last.y - origin.y),
                             display: true)
             if e.type == .leftMouseUp { break }
@@ -964,8 +972,9 @@ struct Deck: View {
 
                 Tonearm(g: g)
                     .rotationEffect(.degrees(dragAngle ?? target), anchor: g.anchor)
+                    // swing only when the needle is dropped or lifted, so resizing never drags a stale animation along
                     .animation(dragAngle == nil ? .spring(response: 0.75, dampingFraction: 0.86) : nil,
-                               value: target)
+                               value: sp.isPlaying)
                     .position(g.armCenter)
                     .gesture(armGesture(g))
                     .help("Drop the needle to play · lift it to pause")
@@ -980,7 +989,6 @@ struct Deck: View {
                             .trim(from: 0, to: prog)
                             .stroke(theme.ink.opacity(0.9), style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                             .rotationEffect(.degrees(-90))
-                            .animation(.linear(duration: 1), value: prog)
                     }
                     .frame(width: ring, height: ring)
                     .allowsHitTesting(false)
@@ -1150,7 +1158,6 @@ struct Pill: View {
                     Capsule()
                         .fill(theme.ink.opacity(sp.isPlaying ? 0.7 : 0.3))
                         .frame(width: max(0, (W - 2 * Pill.radius) * sp.progress(ctx.date)), height: 1.5)
-                        .animation(.linear(duration: 1), value: sp.progress(ctx.date))
                 }
                 .padding(.leading, Pill.radius)
                 .padding(.bottom, 2.5)
@@ -1298,7 +1305,15 @@ final class Panel: NSPanel {
             if !cv.isFlipped { p.y = cv.bounds.height - p.y }
             let onEdge = cv.hitTest(local) is DragNSView
             if !onEdge && !Hotspots.contains(p) {
-                if e.clickCount == 2 { onDoubleClick?() } else { performDrag(with: e) }
+                if e.clickCount == 2 { onDoubleClick?(); return }
+                // Move with the mouse until it's released (exact, no lag, no lost motion).
+                let start = frame.origin, origin = e.screenPoint
+                while let ev = nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                    let m = ev.screenPoint
+                    setFrameOrigin(NSPoint(x: start.x + m.x - origin.x, y: start.y + m.y - origin.y))
+                    if ev.type == .leftMouseUp { break }
+                }
+                saveFrame(usingName: "SideA.window")
                 return
             }
         }
@@ -1333,6 +1348,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.onDoubleClick = { [weak self] in self?.prefs.toggleMode() }
         panel.isOpaque = false
         panel.backgroundColor = .clear
+        // A clear window lets clicks fall through wherever macOS thinks it's see-through, and the
+        // GPU-drawn layers look see-through to it. Claim every click so dragging and resizing work.
+        panel.ignoresMouseEvents = false
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
