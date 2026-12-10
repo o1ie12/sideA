@@ -889,8 +889,6 @@ struct Plinth<S: InsettableShape>: View {
                            center: UnitPoint(x: 0.42, y: 0.0), startRadius: 0, endRadius: glowSize)
         }
         .clipShape(shape)
-        .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(t.edgeHi), .black.opacity(0.10)],
-                                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
         .allowsHitTesting(false)
     }
 }
@@ -1290,7 +1288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // A clear window lets clicks fall through wherever macOS thinks it's see-through, and the
         // GPU-drawn layers look see-through to it. Claim every click so dragging and resizing work.
         panel.ignoresMouseEvents = false
-        panel.hasShadow = true
+        panel.hasShadow = false        // the system shadow draws a light hairline around the edge
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.acceptsMouseMovedEvents = true
