@@ -74,7 +74,7 @@ final class Spotify: ObservableObject {
     @Published var duration: Double = 0
     @Published var loaded = false
 
-    /// The crate: albums you've played, newest first (one entry per album, up to 50).
+    /// The last few albums you played, newest first (one per album).
     @Published private(set) var crate: [Past] = []
     @Published private(set) var covers: [String: NSImage] = [:]
 
@@ -84,7 +84,7 @@ final class Spotify: ObservableObject {
         var title: String
         var artist: String
     }
-    static let crateSize = 50
+    static let crateSize = 5
 
     private var position: Double = 0
     private var stamp = Date()
@@ -163,12 +163,6 @@ final class Spotify: ObservableObject {
     /// Fetch covers lazily, only for the records you can currently see.
     func want(_ entries: ArraySlice<Past>) {
         for e in entries where covers[e.art] == nil { load(e.art) { _ in } }
-    }
-
-    /// Put a record from the crate back on.
-    func play(_ e: Past) {
-        stamp = Date(); isPlaying = true
-        send("play track \"\(e.uri)\"")
     }
 
     private func load(_ url: String, done: @escaping (NSImage?) -> Void) {
@@ -911,16 +905,13 @@ struct Deck: View {
     @Environment(\.theme) private var theme
     @State private var dragAngle: Double?
     @State private var hover = false
-    @State private var browse: Int?          // nil = the record that's playing; 0… = digging through the crate
 
     var body: some View {
         let g = Geo(d: d, sleeveOn: prefs.showSleeve)
         let k = d / 190
         let crateOn = prefs.showSleeve && prefs.showCrate
         let crate = crateOn ? sp.crate : []
-        let b = browse.map { min($0, crate.count - 1) }
-        let front: Spotify.Past? = b.flatMap { $0 >= 0 ? crate[$0] : nil }
-        let behind = crate.dropFirst((b ?? -1) + 1).prefix(4)
+        let behind = crate.prefix(5)        // the last five albums, fanned out behind the sleeve
         let spinning = sp.isPlaying && !(prefs.saveBattery && power.saving)
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let target = sp.isPlaying ? g.angle(progress: sp.progress(ctx.date)) : 0
@@ -940,13 +931,10 @@ struct Deck: View {
                             .allowsHitTesting(false)
                     }
 
-                    Sleeve(art: front.map { sp.covers[$0.art] } ?? sp.art, side: g.sleeve)
+                    Sleeve(art: sp.art, side: g.sleeve)
                         .shadow(color: .black.opacity(0.5), radius: d * 0.03, y: d * 0.015)
                         .position(g.sleeveC)
                         .allowsHitTesting(false)
-                        .id(front?.art ?? "now")
-                        .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity),
-                                                removal: .opacity))
                 }
 
                 Disc(art: sp.art, spinning: spinning,
@@ -993,11 +981,11 @@ struct Deck: View {
                     .frame(width: ring, height: ring)
                     .allowsHitTesting(false)
                     VStack(alignment: .leading, spacing: 3 * k) {
-                        Text(front?.title ?? (sp.loaded ? sp.title : "Nothing spinning"))
+                        Text(sp.loaded ? sp.title : "Nothing spinning")
                             .font(.system(size: 14 * k, weight: .semibold))
                             .tracking(-0.15 * k)
                             .foregroundStyle(theme.ink)
-                        Text((front.map { "From the crate · " + $0.artist } ?? (sp.loaded ? sp.artist : "Drop the needle")).uppercased())
+                        Text((sp.loaded ? sp.artist : "Drop the needle").uppercased())
                             .font(.system(size: 7.5 * k, weight: .semibold))
                             .tracking(1.6 * k)
                             .foregroundStyle(theme.ink.opacity(theme.inkDim))
@@ -1027,63 +1015,14 @@ struct Deck: View {
                 .opacity(hover ? 1 : 0)
                 .allowsHitTesting(hover)
 
-                // crate digging: flip back through what you've played, then put one on
-                if !crate.isEmpty {
-                    let visibleW = g.c.x - d / 2 - g.left          // the part of the sleeve not under the record
-                    VStack(spacing: 8 * k) {
-                        if let e = front {
-                            Button { sp.play(e); withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { browse = nil } } label: {
-                                Label("Play", systemImage: "play.fill")
-                                    .font(.system(size: 9.5 * k, weight: .semibold))
-                                    .foregroundStyle(Color.cream)
-                                    .padding(.horizontal, 10 * k).padding(.vertical, 5 * k)
-                                    .background(Capsule().fill(Color.black.opacity(0.62)))
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5))
-                            }
-                            .buttonStyle(.plain)
-                            .hotspot()
-                        }
-                        HStack(spacing: 0) {
-                            IconButton(symbol: "chevron.left", size: 8 * k, active: hover || browse != nil, color: .cream) { dig(+1, crate.count) }
-                                .opacity((b ?? -1) + 1 < crate.count ? 1 : 0.3)
-                            Text(b.map { "\($0 + 1) / \(crate.count)" } ?? "\(crate.count)")
-                                .font(.system(size: 8 * k, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(Color.cream.opacity(0.8))
-                                .frame(minWidth: 26 * k)
-                            IconButton(symbol: "chevron.right", size: 8 * k, active: hover || browse != nil, color: .cream) { dig(-1, crate.count) }
-                                .opacity(b == nil ? 0.3 : 1)
-                        }
-                        .padding(.horizontal, 2 * k)
-                        .background(Capsule().fill(Color.black.opacity(0.62)))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5))
-                        .help("Dig through the records you've played")
-                    }
-                    .position(x: g.left + visibleW / 2, y: g.sleeveC.y + g.sleeve * 0.32 - (front == nil ? 0 : 12 * k))
-                    .opacity(hover || browse != nil ? 1 : 0)
-                    .allowsHitTesting(hover || browse != nil)
-                    .onAppear { sp.want(crate.prefix(5)) }
-                }
             }
             .frame(width: g.W, height: g.H)
             .coordinateSpace(name: "deck")
         }
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.2), value: hover)
-        .task(id: browse) {
-            // Wander off and it drops back to what's playing.
-            guard browse != nil else { return }
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { browse = nil }
-        }
-    }
-
-    /// +1 = older, -1 = newer. Going newer than the first record returns to what's playing.
-    private func dig(_ step: Int, _ count: Int) {
-        let next = (browse ?? -1) + step
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-            browse = next < 0 ? nil : min(next, count - 1)
-        }
-        sp.want(sp.crate.dropFirst(max(0, browse ?? 0)).prefix(6))
+        .onAppear { sp.want(sp.crate.prefix(5)) }
+        .onChange(of: sp.crate) { _, c in sp.want(c.prefix(5)) }
     }
 
     private func armGesture(_ g: Geo) -> some Gesture {
@@ -1210,7 +1149,7 @@ struct SettingsView: View {
                     Text("Album color").tag(VinylColor.album)
                 }
                 Toggle("Album sleeve", isOn: $prefs.showSleeve)
-                Toggle("Crate of recent records", isOn: $prefs.showCrate)
+                Toggle("Recent records behind the sleeve", isOn: $prefs.showCrate)
                     .disabled(!prefs.showSleeve)
                 Picker("Spin speed", selection: $prefs.spin) {
                     ForEach(SpinSpeed.allCases) { Text($0.label).tag($0) }
