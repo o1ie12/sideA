@@ -313,7 +313,7 @@ final class Prefs: ObservableObject {
     @Published var showCrate: Bool          = bool("showCrate", true)    { didSet { save(showCrate, "showCrate") } }
     @Published var spin: SpinSpeed          = get("spin", .slow)         { didSet { save(spin.rawValue, "spin") } }
     @Published var hide: HideRule           = get("hide", .never)        { didSet { save(hide.rawValue, "hide") } }
-    @Published var saveBattery: Bool        = bool("saveBattery", true)  { didSet { save(saveBattery, "saveBattery") } }
+    @Published var saveBattery: Bool        = bool("saveBattery", false)  { didSet { save(saveBattery, "saveBattery") } }
     @Published var shortcut: Shortcut       = get("shortcut", .optCmdS)  { didSet { save(shortcut.rawValue, "shortcut") } }
     @Published var pillArtist: Bool         = bool("pillArtist", true)   { didSet { save(pillArtist, "pillArtist") } }
     @Published var pillProgress: Bool       = bool("pillProgress", true) { didSet { save(pillProgress, "pillProgress") } }
