@@ -6,7 +6,7 @@ A tiny floating turntable for Spotify on macOS. The record spins while music pla
 
 - **Drag the needle.** Drop it on the record to play, lift it off to pause, drop it partway in to jump to that point in the song.
 - **Pill mode.** Drag any edge small enough (or double-click) and it shrinks to a slim pill with play/pause, skip and the title.
-- **Resize from any edge or corner**, and move it by grabbing anywhere else.
+- **Resize from any edge or corner, to any shape.** The turntable stays in proportion and centered while the body stretches. Move it by grabbing anywhere else.
 - **Recent records.** Your last five albums sit stacked behind the sleeve.
 - **Settings:** four finishes (Graphite, Walnut, Cream, Matte Black), black or album-colored vinyl, sleeve and recent-records stack on/off, spin speed, hide when paused or when Spotify is closed, stop spinning on battery, float above windows, launch at login and a show/hide shortcut.
 - A music note in the menu bar, no Dock icon.

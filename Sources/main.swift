@@ -322,6 +322,17 @@ final class Prefs: ObservableObject {
         get { CGFloat(Prefs.ud.object(forKey: "disc2") as? Double ?? 190) }
         set { save(Double(newValue), "disc2") }
     }
+    /// The record window's size, any shape you like (nil = the default shape for `disc`).
+    var recordSize: CGSize? {
+        get {
+            guard let w = Prefs.ud.object(forKey: "recW") as? Double, let h = Prefs.ud.object(forKey: "recH") as? Double else { return nil }
+            return CGSize(width: w, height: h)
+        }
+        set {
+            if let v = newValue { save(Double(v.width), "recW"); save(Double(v.height), "recH") }
+            else { Prefs.ud.removeObject(forKey: "recW"); Prefs.ud.removeObject(forKey: "recH") }
+        }
+    }
     var pillWidth: CGFloat {
         get { CGFloat(Prefs.ud.object(forKey: "pillWidth") as? Double ?? 250) }
         set { save(Double(newValue), "pillWidth") }
@@ -899,13 +910,17 @@ struct Deck: View {
     @ObservedObject var sp: Spotify
     @ObservedObject var prefs: Prefs
     @ObservedObject var power: Power
-    let d: CGFloat
+    let size: CGSize
     @Environment(\.theme) private var theme
     @State private var dragAngle: Double?
     @State private var hover = false
 
     var body: some View {
+        // Any window shape: the turntable scales to fit and sits centered; the body fills the rest.
+        let r = Geo.ratio(sleeve: prefs.showSleeve)
+        let d = min(size.width / r.w, size.height / r.h)
         let g = Geo(d: d, sleeveOn: prefs.showSleeve)
+        let ox = (size.width - g.W) / 2, oy = (size.height - g.H) / 2
         let k = d / 190
         let crateOn = prefs.showSleeve && prefs.showCrate
         let crate = crateOn ? sp.crate : []
@@ -913,10 +928,9 @@ struct Deck: View {
         let spinning = sp.isPlaying && !(prefs.saveBattery && power.saving)
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let target = sp.isPlaying ? g.angle(progress: sp.progress(ctx.date)) : 0
-            let _ = (Hotspots.arm = (g.pivot, g.tip(dragAngle ?? target), max(10, d * 0.07)))
+            let tip = g.tip(dragAngle ?? target)
+            let _ = (Hotspots.arm = (CGPoint(x: g.pivot.x + ox, y: g.pivot.y + oy), CGPoint(x: tip.x + ox, y: tip.y + oy), max(10, d * 0.07)))
             ZStack(alignment: .topLeading) {
-                Plinth(shape: RoundedRectangle(cornerRadius: d * 0.10, style: .continuous), glowSize: d * 1.2)
-                    .frame(width: g.W, height: g.H)
 
                 if prefs.showSleeve {
                     // the crate: the next few records fanned out behind the sleeve
@@ -1017,6 +1031,9 @@ struct Deck: View {
             .frame(width: g.W, height: g.H)
             .coordinateSpace(name: "deck")
         }
+        .frame(width: size.width, height: size.height)
+        .background(Plinth(shape: RoundedRectangle(cornerRadius: d * 0.10, style: .continuous),
+                           glowSize: max(size.width, size.height) * 0.75))
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.2), value: hover)
         .onAppear { sp.want(sp.crate.prefix(5)) }
@@ -1118,8 +1135,7 @@ struct Root: View {
                 if prefs.mode == .pill {
                     Pill(sp: sp, prefs: prefs, power: power, width: geo.size.width)
                 } else {
-                    Deck(sp: sp, prefs: prefs, power: power,
-                         d: geo.size.width / Geo.ratio(sleeve: prefs.showSleeve).w)
+                    Deck(sp: sp, prefs: prefs, power: power, size: geo.size)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -1275,7 +1291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func targetSize(_ m: Mode) -> CGSize {
         m == .pill
             ? CGSize(width: prefs.pillWidth, height: Limits.pillH)
-            : CGSize(width: prefs.disc * ratio.w, height: prefs.disc * ratio.h)
+            : (prefs.recordSize ?? CGSize(width: prefs.disc * ratio.w, height: prefs.disc * ratio.h))
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -1321,8 +1337,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         prefs.$mode.dropFirst().receive(on: RunLoop.main).sink { [weak self] m in self?.apply(mode: m) }.store(in: &bag)
         prefs.$onTop.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.applyLevel() }.store(in: &bag)
         prefs.$showSleeve.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            guard let self, self.prefs.mode == .record else { return }
-            self.apply(mode: .record)
+            guard let self else { return }
+            self.prefs.recordSize = nil
+            if self.prefs.mode == .record { self.apply(mode: .record) }
         }.store(in: &bag)
         prefs.$shortcut.dropFirst().sink { [weak self] s in self?.hotKey.set(s) }.store(in: &bag)
 
@@ -1358,16 +1375,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             f.origin.x = edges.contains(.left) ? s.maxX - w : s.minX
             return f
         }
-        // Record: keep its shape, follow whichever direction you pulled further.
+        // Record: any shape. Width and height follow the mouse on their own, like any Mac window.
         let r = ratio
-        var candidates: [CGFloat] = []
-        if edges.contains(.left)   { candidates.append(s.width - dx) }
-        if edges.contains(.right)  { candidates.append(s.width + dx) }
-        if edges.contains(.top)    { candidates.append((s.height + dy) * r.w / r.h) }
-        if edges.contains(.bottom) { candidates.append((s.height - dy) * r.w / r.h) }
-        var w = candidates.max(by: { abs($0 - s.width) < abs($1 - s.width) }) ?? s.width
-        w = min(max(w, Limits.minDisc * r.w), Limits.maxDisc * r.w)
-        let h = w / r.w * r.h
+        var w = s.width, h = s.height
+        if edges.contains(.left)   { w -= dx }
+        if edges.contains(.right)  { w += dx }
+        if edges.contains(.top)    { h += dy }
+        if edges.contains(.bottom) { h -= dy }
+        let vf = (panel.screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 3000, height: 2000)
+        w = min(max(w, Limits.minDisc * r.w), vf.width)
+        h = min(max(h, Limits.minDisc * r.h), vf.height)
         f.size = CGSize(width: w, height: h)
         f.origin.x = edges.contains(.left) ? s.maxX - w : s.minX
         f.origin.y = edges.contains(.top) && !edges.contains(.bottom) ? s.minY : s.maxY - h
@@ -1378,12 +1395,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func resizeEnded(edges: Edges, dy: CGFloat) {
         let w = panel.frame.width
         if prefs.mode == .record {
-            let d = w / ratio.w
-            if d < Limits.pillBelow { prefs.mode = .pill } else { prefs.disc = d }
+            let d = min(w / ratio.w, panel.frame.height / ratio.h)
+            if d < Limits.pillBelow { prefs.mode = .pill }
+            else { prefs.disc = d; prefs.recordSize = panel.frame.size }
         } else {
             let pulled = (edges.contains(.bottom) && -dy > Limits.pullToRecord) || (edges.contains(.top) && dy > Limits.pullToRecord)
             if w >= Limits.recordAbove || pulled {
                 prefs.disc = Limits.presets[0].1
+                prefs.recordSize = nil
                 prefs.mode = .record
             } else {
                 prefs.pillWidth = w
@@ -1451,6 +1470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func pickPill() { prefs.mode = .pill }
     @objc func pickSize(_ i: NSMenuItem) {
         prefs.disc = Limits.presets[i.tag].1
+        prefs.recordSize = nil
         if prefs.mode == .record { apply(mode: .record) } else { prefs.mode = .record }
     }
     @objc func openSettings() {
