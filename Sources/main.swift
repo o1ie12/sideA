@@ -1431,7 +1431,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyLevel() {
         panel.level = prefs.onTop ? .floating : .normal
         panel.isFloatingPanel = prefs.onTop
-        panel.collectionBehavior = prefs.onTop ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.canJoinAllSpaces]
+        // "Every desktop" also means every full-screen app (each is its own Space), so only float gets it.
+        panel.collectionBehavior = prefs.onTop ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.managed]
+        // Spaces membership is only re-read when the window is shown again.
+        if panel.isVisible { panel.orderOut(nil); panel.orderFrontRegardless() }
     }
 
     // MARK: menus (right-click and menu bar)
