@@ -1426,7 +1426,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.panel.invalidateShadow() }
     }
 
-    private func applyLevel() { panel.level = prefs.onTop ? .floating : .normal }
+    /// Float on: above every window, on every desktop, and over full-screen apps.
+    /// Float off: an ordinary window that other apps cover, and it stays out of full-screen apps.
+    private func applyLevel() {
+        panel.level = prefs.onTop ? .floating : .normal
+        panel.isFloatingPanel = prefs.onTop
+        panel.collectionBehavior = prefs.onTop ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.canJoinAllSpaces]
+    }
 
     // MARK: menus (right-click and menu bar)
 
