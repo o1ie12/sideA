@@ -46,17 +46,6 @@ enum Finish: String, CaseIterable, Identifiable {
                          ink: cream, inkDim: 0.40, edgeHi: 0.07, grain: 0.03, wood: false, glow: 0.025)
         }
     }
-    /// The platter mat that shows around the record's edge.
-    var mat: CGColor {
-        switch self {
-        case .graphite: CGColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1)    // grey felt
-        case .walnut:   CGColor(red: 0.60, green: 0.45, blue: 0.31, alpha: 1)    // cork
-        case .cream:    CGColor(red: 0.47, green: 0.27, blue: 0.16, alpha: 1)    // cognac leather
-        case .matte:    CGColor(red: 0.07, green: 0.07, blue: 0.075, alpha: 1)   // rubber
-        }
-    }
-    /// Black anodized platter rim instead of bare aluminium.
-    var darkRim: Bool { self == .matte }
     /// Older decks curve the arm into an S; modern ones keep it short and straight.
     var curvedArm: Bool { self == .walnut || self == .cream }
 }
@@ -633,38 +622,6 @@ enum Vinyl {
         return ctx.makeImage()
     }
 
-    /// The platter under the record: the mat showing past the edge, and a machined rim with strobe dots.
-    /// `record` is the record's diameter as a fraction of the platter's.
-    static func platter(px: Int, mat: CGColor, darkRim: Bool, record: CGFloat) -> CGImage? {
-        guard px > 0, let ctx = context(px) else { return nil }
-        let s = CGFloat(px), R = s / 2, c = CGPoint(x: R, y: R)
-        func ring(_ r: CGFloat) -> CGRect { CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2) }
-        let rimIn = R * (record + (1 - record) * 0.42)
-        // rim: a metal band, lit from the top
-        let metal = darkRim ? (0.13, 0.22) : (0.52, 0.80)
-        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
-                              colors: [CGColor(gray: metal.1, alpha: 1), CGColor(gray: metal.0, alpha: 1)] as CFArray,
-                              locations: [0, 1])!
-        ctx.saveGState()
-        ctx.addEllipse(in: ring(R)); ctx.clip()
-        ctx.drawLinearGradient(grad, start: CGPoint(x: c.x, y: s), end: CGPoint(x: c.x, y: 0), options: [])
-        ctx.restoreGState()
-        // strobe dots around the rim
-        let dots = 90
-        let dotR = (R - rimIn) * 0.2
-        ctx.setFillColor(darkRim ? CGColor(gray: 0.5, alpha: 0.9) : CGColor(gray: 0.18, alpha: 0.75))
-        for i in 0..<dots {
-            let a = CGFloat(i) / CGFloat(dots) * 2 * .pi
-            let rr = (R + rimIn) / 2
-            ctx.fillEllipse(in: CGRect(x: c.x + cos(a) * rr - dotR, y: c.y + sin(a) * rr - dotR, width: dotR * 2, height: dotR * 2))
-        }
-        ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.35)); ctx.setLineWidth(max(0.5, R * 0.004))
-        ctx.strokeEllipse(in: ring(rimIn))
-        // the mat
-        ctx.setFillColor(mat); ctx.fillEllipse(in: ring(rimIn - R * 0.002))
-        return ctx.makeImage()
-    }
-
     private static func gray(w: Int, h: Int, seed s0: UInt64, _ f: (Int, Int, Double) -> Double) -> CGImage? {
         var buf = [UInt8](repeating: 0, count: w * h)
         var seed = s0
@@ -693,19 +650,11 @@ enum Vinyl {
 
 // MARK: - Spinning disc
 
-/// How big the platter is next to the record it carries.
-let platterScale: CGFloat = 1.07
-
-struct PlatterLook: Equatable {
-    var mat: CGColor
-    var darkRim: Bool
-}
-
-/// The record (and its platter) spin on a Core Animation layer. Starting and stopping run frame by
-/// frame so the platter has weight: it takes a moment to come up to speed and coasts to a stop.
+/// The record spins on a Core Animation layer. Starting and stopping run frame by
+/// frame so it has weight: it takes a moment to come up to speed and coasts to a stop.
 /// At full speed it hands off to a repeating GPU animation, so steady play costs almost nothing.
 final class DiscNSView: NSView {
-    private let spinner = CALayer(), platterL = CALayer(), disc = CALayer(), label = CALayer(), hole = CALayer(), sheen = CALayer()
+    private let spinner = CALayer(), disc = CALayer(), label = CALayer(), hole = CALayer(), sheen = CALayer()
     private var lastPx = 0
     private var duration = 5.0
     private var pending: DispatchWorkItem?
@@ -728,15 +677,11 @@ final class DiscNSView: NSView {
             if (pressing?.style == .picture) != (oldValue?.style == .picture) { updateLabel() }
         }
     }
-    var platter: PlatterLook? {
-        didSet { if platter != oldValue { needsLayout = true; if lastPx > 0 { redraw(lastPx) } } }
-    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.addSublayer(spinner)
-        spinner.addSublayer(platterL)
         spinner.addSublayer(disc)
         spinner.addSublayer(label)
         spinner.addSublayer(hole)
@@ -847,13 +792,6 @@ final class DiscNSView: NSView {
 
     // MARK: drawing
 
-    private var recordRect: CGRect {
-        let b = bounds
-        guard platter != nil else { return b }
-        let rd = b.width / platterScale
-        return CGRect(x: (b.width - rd) / 2, y: (b.height - rd) / 2, width: rd, height: rd)
-    }
-
     override func layout() {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -864,9 +802,7 @@ final class DiscNSView: NSView {
         spinner.setValue(0, forKeyPath: "transform.rotation.z")
         spinner.frame = b
         spinner.setValue(a, forKeyPath: "transform.rotation.z")
-        platterL.frame = b
-        platterL.isHidden = platter == nil
-        let rr = recordRect
+        let rr = b
         disc.frame = rr
         sheen.setAffineTransform(.identity)
         sheen.frame = rr
@@ -876,7 +812,7 @@ final class DiscNSView: NSView {
         let hw = max(2, rr.width * 0.03)
         hole.frame = CGRect(x: b.midX - hw / 2, y: b.midY - hw / 2, width: hw, height: hw)
         hole.cornerRadius = hw / 2
-        for l in [spinner, platterL, disc, label, hole, sheen] { l.contentsScale = scale }
+        for l in [spinner, disc, label, hole, sheen] { l.contentsScale = scale }
         CATransaction.commit()
         updateLight()
 
@@ -897,13 +833,10 @@ final class DiscNSView: NSView {
 
     private func redraw(_ px: Int) {
         lastPx = px
-        let rpx = platter == nil ? px : Int(CGFloat(px) / platterScale)
+        let rpx = px
         CATransaction.begin(); CATransaction.setDisableActions(true)
         disc.contents = Vinyl.record(px: rpx, tint: pressing == nil ? tint : nil, pressing: pressing)
         sheen.contents = Vinyl.sheen(px: rpx)
-        if let p = platter {
-            platterL.contents = Vinyl.platter(px: px, mat: p.mat, darkRim: p.darkRim, record: 1 / platterScale)
-        }
         CATransaction.commit()
     }
 
@@ -924,14 +857,12 @@ struct Disc: NSViewRepresentable {
     var pressing: Pressing? = nil
     var seconds: Double = 5.0
     var labelText = ""
-    var platter: PlatterLook? = nil
     func makeNSView(context: Context) -> DiscNSView { DiscNSView() }
     func updateNSView(_ v: DiscNSView, context: Context) {
         if v.art !== art { v.art = art }
         v.labelText = labelText
         v.tint = tint
         v.pressing = pressing
-        v.platter = platter
         v.setDuration(seconds)
         v.setSpinning(spinning)
     }
@@ -1138,7 +1069,7 @@ struct Geo {
     var innerR: CGFloat   { d * 0.215 }
     /// The arm rests a little outboard, leaving room for the controls on the arc.
     let rest: Double = -6
-    /// A point on a circle around the platter (degrees, clockwise from the right).
+    /// A point on a circle around the record (degrees, clockwise from the right).
     func arc(_ deg: Double, _ r: CGFloat) -> CGPoint {
         let t = deg * .pi / 180
         return CGPoint(x: c.x + r * CGFloat(cos(t)), y: c.y + r * CGFloat(sin(t)))
@@ -1353,9 +1284,8 @@ struct Deck: View {
                      tint: prefs.vinyl == .album ? sp.artTint : nil,
                      pressing: prefs.vinyl == .pressed ? sp.pressing : nil,
                      seconds: prefs.spin.seconds,
-                     labelText: labelText,
-                     platter: PlatterLook(mat: prefs.finish.mat, darkRim: prefs.finish.darkRim))
-                    .frame(width: d * platterScale, height: d * platterScale)
+                     labelText: labelText)
+                    .frame(width: d, height: d)
                     .shadow(color: .black.opacity(0.55), radius: d * 0.025, x: -d * 0.01, y: d * 0.012)
                     .position(g.c)
 
@@ -1415,7 +1345,7 @@ struct Deck: View {
                 .frame(width: g.W, height: g.textH)
                 .position(x: g.W / 2, y: g.textY + g.textH / 2)
 
-                // transport controls on an arc around the platter
+                // transport controls on an arc around the record
                 let showControls = hover || !prefs.hoverControls
                 let rArc = d * 0.635
                 IconButton(symbol: "backward.fill", size: 9 * k, active: showControls) { sp.previous() }
