@@ -332,7 +332,6 @@ final class Prefs: ObservableObject {
     @Published var shortcut: Shortcut       = get("shortcut", .optCmdS)  { didSet { save(shortcut.rawValue, "shortcut") } }
     @Published var pillArtist: Bool         = bool("pillArtist", true)   { didSet { save(pillArtist, "pillArtist") } }
     @Published var pillProgress: Bool       = bool("pillProgress", true) { didSet { save(pillProgress, "pillProgress") } }
-    @Published var dustCover: Bool          = bool("dustCover", true)    { didSet { save(dustCover, "dustCover") } }
     @Published var hoverControls: Bool      = bool("hoverControls", true) { didSet { save(hoverControls, "hoverControls") } }
 
     var disc: CGFloat {
@@ -1303,30 +1302,6 @@ struct Plinth<S: InsettableShape>: View {
     }
 }
 
-// MARK: - Dust cover
-
-struct DustCover: View {
-    let d: CGFloat
-    let size: CGSize
-    var body: some View {
-        let inset = d * 0.035
-        let shape = RoundedRectangle(cornerRadius: d * 0.075, style: .continuous)
-        ZStack {
-            shape.fill(Color(red: 0.05, green: 0.05, blue: 0.055).opacity(0.38))
-            // a long reflection across the acrylic
-            Rectangle()
-                .fill(LinearGradient(colors: [.white.opacity(0), .white.opacity(0.07), .white.opacity(0)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .frame(width: size.width * 0.22, height: size.height * 2)
-                .rotationEffect(.degrees(28))
-                .offset(x: -size.width * 0.18)
-                .clipShape(shape)
-            shape.strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
-        }
-        .frame(width: size.width - inset * 2, height: size.height - inset * 2)
-        .position(x: size.width / 2, y: size.height / 2)
-    }
-}
 
 // MARK: - Record mode
 
@@ -1338,8 +1313,6 @@ struct Deck: View {
     @Environment(\.theme) private var theme
     @State private var dragAngle: Double?
     @State private var hover = false
-    @State private var lidClosed = false
-    @State private var lidTask: DispatchWorkItem?
 
     var body: some View {
         // Any window shape: the turntable scales to fit and sits centered; the body fills the rest.
@@ -1470,20 +1443,10 @@ struct Deck: View {
         .frame(width: size.width, height: size.height)
         .background(Plinth(shape: RoundedRectangle(cornerRadius: d * 0.10, style: .continuous),
                            glowSize: max(size.width, size.height) * 0.75))
-        // the smoked dust cover, lowered over the whole deck after a long pause
-        .overlay(alignment: .top) {
-            DustCover(d: d, size: size)
-                .mask(alignment: .top) { Rectangle().frame(height: lidClosed ? size.height : 0) }
-                .animation(.easeInOut(duration: 1.1), value: lidClosed)
-                .allowsHitTesting(false)
-        }
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.2), value: hover)
-        .onAppear { sp.want(sp.crate.prefix(5)); updateLid() }
+        .onAppear { sp.want(sp.crate.prefix(5)) }
         .onChange(of: sp.crate) { _, c in sp.want(c.prefix(5)) }
-        .onChange(of: sp.isPlaying) { _, _ in updateLid() }
-        .onChange(of: sp.loaded) { _, _ in updateLid() }
-        .onChange(of: prefs.dustCover) { _, _ in updateLid() }
     }
 
     private var labelText: String {
@@ -1492,14 +1455,6 @@ struct Deck: View {
         return parts.joined(separator: "  ·  ") + "  ·  "
     }
 
-    /// Open the lid the moment music plays; lower it after a while of silence.
-    private func updateLid() {
-        lidTask?.cancel()
-        if sp.isPlaying || !prefs.dustCover { lidClosed = false; return }
-        let work = DispatchWorkItem { if !sp.isPlaying && prefs.dustCover { lidClosed = true } }
-        lidTask = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
-    }
 
     private func armGesture(_ g: Geo) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .named("deck"))
@@ -1639,7 +1594,6 @@ struct SettingsView: View {
                     ForEach(HideRule.allCases) { Text($0.label).tag($0) }
                 }
                 Toggle("Show controls only on hover", isOn: $prefs.hoverControls)
-                Toggle("Lower the dust cover after a pause", isOn: $prefs.dustCover)
                 Toggle("Stop spinning on battery or Low Power Mode", isOn: $prefs.saveBattery)
                 Toggle("Float above other windows", isOn: $prefs.onTop)
                 Toggle("Launch at login", isOn: $login)
