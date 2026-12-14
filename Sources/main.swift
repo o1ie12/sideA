@@ -936,10 +936,11 @@ struct Deck: View {
                     // the crate: the next few records fanned out behind the sleeve
                     ForEach(Array(behind.enumerated().reversed()), id: \.element.art) { i, e in
                         let n = CGFloat(i + 1)
+                        // a gentle fan, so even the fifth sleeve keeps clear of the edge
                         Sleeve(art: sp.covers[e.art], side: g.sleeve * (1 - 0.035 * n), dim: 0.16 + 0.09 * Double(n))
-                            .rotationEffect(.degrees(-3.2 * Double(n)))
+                            .rotationEffect(.degrees(-2.2 * Double(n)))
                             .shadow(color: .black.opacity(0.35), radius: d * 0.02, y: d * 0.01)
-                            .position(x: g.sleeveC.x - d * 0.03 * n, y: g.sleeveC.y - d * 0.026 * n)
+                            .position(x: g.sleeveC.x - d * 0.02 * n, y: g.sleeveC.y - d * 0.018 * n)
                             .allowsHitTesting(false)
                     }
 
