@@ -46,6 +46,19 @@ enum Finish: String, CaseIterable, Identifiable {
                          ink: cream, inkDim: 0.40, edgeHi: 0.07, grain: 0.03, wood: false, glow: 0.025)
         }
     }
+    /// The platter mat that shows around the record's edge.
+    var mat: CGColor {
+        switch self {
+        case .graphite: CGColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1)    // grey felt
+        case .walnut:   CGColor(red: 0.60, green: 0.45, blue: 0.31, alpha: 1)    // cork
+        case .cream:    CGColor(red: 0.47, green: 0.27, blue: 0.16, alpha: 1)    // cognac leather
+        case .matte:    CGColor(red: 0.07, green: 0.07, blue: 0.075, alpha: 1)   // rubber
+        }
+    }
+    /// Black anodized platter rim instead of bare aluminium.
+    var darkRim: Bool { self == .matte }
+    /// Older decks curve the arm into an S; modern ones keep it short and straight.
+    var curvedArm: Bool { self == .walnut || self == .cream }
 }
 
 private struct ThemeKey: EnvironmentKey { static let defaultValue = Finish.graphite.theme }
@@ -71,6 +84,7 @@ final class Spotify: ObservableObject {
     @Published var isPlaying = false
     @Published var art: NSImage?
     @Published var artTint: NSColor?            // the cover's main color, for colored vinyl
+    @Published var pressing: Pressing?          // a pressing made from the cover's colors
     @Published var duration: Double = 0
     @Published var loaded = false
 
@@ -157,6 +171,7 @@ final class Spotify: ObservableObject {
             guard let self, self.artURL == url else { return }
             self.art = img
             self.artTint = img.flatMap(Spotify.mainColor)
+            self.pressing = img.flatMap { Pressing.make(art: $0, id: url) }
         }
     }
 
@@ -259,7 +274,7 @@ enum SpinSpeed: String, CaseIterable, Identifiable {
 }
 
 enum VinylColor: String, CaseIterable, Identifiable {
-    case black, album
+    case black, album, pressed
     var id: Self { self }
 }
 
@@ -317,6 +332,8 @@ final class Prefs: ObservableObject {
     @Published var shortcut: Shortcut       = get("shortcut", .optCmdS)  { didSet { save(shortcut.rawValue, "shortcut") } }
     @Published var pillArtist: Bool         = bool("pillArtist", true)   { didSet { save(pillArtist, "pillArtist") } }
     @Published var pillProgress: Bool       = bool("pillProgress", true) { didSet { save(pillProgress, "pillProgress") } }
+    @Published var dustCover: Bool          = bool("dustCover", true)    { didSet { save(dustCover, "dustCover") } }
+    @Published var hoverControls: Bool      = bool("hoverControls", true) { didSet { save(hoverControls, "hoverControls") } }
 
     var disc: CGFloat {
         get { CGFloat(Prefs.ud.object(forKey: "disc2") as? Double ?? 190) }
@@ -362,6 +379,76 @@ final class HotKey {
     }
 }
 
+// MARK: - Pressings (records pressed from the cover's own colors)
+
+struct Pressing: Equatable {
+    enum Style: Int, CaseIterable { case marble, splatter, clear, picture, split }
+    let style: Style
+    let colors: [NSColor]       // main, second, light
+    let seed: UInt64
+    let art: CGImage?
+    let key: String
+    static func == (a: Pressing, b: Pressing) -> Bool { a.key == b.key }
+
+    /// The same album always gets the same pressing.
+    static func make(art img: NSImage, id: String) -> Pressing? {
+        guard let cols = palette(img) else { return nil }
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in id.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+        let style = Style.allCases[Int(h % UInt64(Style.allCases.count))]
+        return Pressing(style: style, colors: cols, seed: h | 1,
+                        art: img.cgImage(forProposedRect: nil, context: nil, hints: nil), key: id)
+    }
+
+    /// Two strong colors far apart on the color wheel, plus a light one, toned like pressed vinyl.
+    static func palette(_ img: NSImage) -> [NSColor]? {
+        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let n = 24
+        var px = [UInt8](repeating: 0, count: n * n * 4)
+        guard let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
+        let bins = 12
+        var w = [Double](repeating: 0, count: bins)
+        var rgb = [[Double]](repeating: [0, 0, 0], count: bins)
+        var light = [0.0, 0.0, 0.0], lightN = 0.0
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let c = NSColor(red: CGFloat(px[i]) / 255, green: CGFloat(px[i + 1]) / 255, blue: CGFloat(px[i + 2]) / 255, alpha: 1)
+            let s = Double(c.saturationComponent), v = Double(c.brightnessComponent)
+            if v > 0.72 && s < 0.35 {
+                light[0] += Double(c.redComponent); light[1] += Double(c.greenComponent); light[2] += Double(c.blueComponent); lightN += 1
+            }
+            let k = min(bins - 1, Int(Double(c.hueComponent) * Double(bins)))
+            let wt = s * s * v + 0.001
+            w[k] += wt
+            rgb[k][0] += Double(c.redComponent) * wt; rgb[k][1] += Double(c.greenComponent) * wt; rgb[k][2] += Double(c.blueComponent) * wt
+        }
+        func color(_ k: Int) -> NSColor {
+            NSColor(red: CGFloat(rgb[k][0] / w[k]), green: CGFloat(rgb[k][1] / w[k]), blue: CGFloat(rgb[k][2] / w[k]), alpha: 1)
+        }
+        func vinyl(_ c: NSColor, lo: CGFloat = 0.32, hi: CGFloat = 0.62) -> NSColor {
+            NSColor(hue: c.hueComponent, saturation: min(1, c.saturationComponent * 1.15),
+                    brightness: min(max(c.brightnessComponent, lo), hi), alpha: 1)
+        }
+        guard let first = w.indices.max(by: { w[$0] < w[$1] }) else { return nil }
+        let main = vinyl(color(first))
+        let far = w.indices.filter { i in let d = abs(i - first); return min(d, bins - d) >= 3 }
+        let second: NSColor
+        if let k = far.max(by: { w[$0] < w[$1] }), w[k] > w[first] * 0.12 {
+            second = vinyl(color(k))
+        } else {
+            // a near-monochrome cover: use a deeper shade of the same color
+            second = NSColor(hue: main.hueComponent, saturation: main.saturationComponent,
+                             brightness: main.brightnessComponent * 0.55, alpha: 1)
+        }
+        let paper = lightN > 4
+            ? NSColor(red: CGFloat(light[0] / lightN), green: CGFloat(light[1] / lightN), blue: CGFloat(light[2] / lightN), alpha: 1)
+            : NSColor(red: 0.93, green: 0.89, blue: 0.82, alpha: 1)
+        return [main, second, vinyl(paper, lo: 0.78, hi: 0.95)]
+    }
+}
+
 // MARK: - Textures (drawn once per size, cached)
 
 enum Vinyl {
@@ -371,20 +458,81 @@ enum Vinyl {
                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
 
-    /// The record: near-black (or pressed in the album's color), fine grooves, track gaps, a soft rim.
-    static func grooves(px: Int, tint: NSColor? = nil) -> CGImage? {
+    static func grooves(px: Int, tint: NSColor? = nil) -> CGImage? { record(px: px, tint: tint, pressing: nil) }
+
+    /// The record: near-black, one album color, or a pressing; fine grooves, track gaps, a soft rim.
+    static func record(px: Int, tint: NSColor?, pressing: Pressing?) -> CGImage? {
         guard px > 0, let ctx = context(px) else { return nil }
         let s = CGFloat(px), R = s / 2, c = CGPoint(x: R, y: R)
         func ring(_ r: CGFloat) -> CGRect { CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2) }
 
-        ctx.setFillColor(tint?.cgColor ?? CGColor(red: 0.038, green: 0.038, blue: 0.044, alpha: 1))
-        ctx.fillEllipse(in: ring(R))
-
-        var seed: UInt64 = 0x9E3779B97F4A7C15
+        var seed: UInt64 = pressing?.seed ?? 0x9E3779B97F4A7C15
         func rnd() -> CGFloat {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
-            return CGFloat((seed >> 33) % 1000) / 1000
+            return CGFloat((seed >> 33) % 10000) / 10000
         }
+
+        ctx.saveGState()
+        ctx.addEllipse(in: ring(R)); ctx.clip()
+        var colored = tint != nil
+        if let p = pressing {
+            colored = true
+            let a = p.colors[0].cgColor, b = p.colors[1].cgColor, l = p.colors[2].cgColor
+            switch p.style {
+            case .marble:
+                ctx.setFillColor(a); ctx.fill(ring(R))
+                ctx.setLineCap(.round); ctx.setLineJoin(.round)
+                for i in 0..<10 {
+                    let col = i % 3 == 2 ? l : b
+                    let path = CGMutablePath()
+                    var ang = rnd() * 2 * .pi, rr = R * (0.2 + rnd() * 0.75)
+                    path.move(to: CGPoint(x: c.x + cos(ang) * rr, y: c.y + sin(ang) * rr))
+                    for _ in 0..<5 {
+                        ang += 0.5 + rnd() * 0.9
+                        let r2 = R * (0.2 + rnd() * 0.8)
+                        let ctl = CGPoint(x: c.x + cos(ang - 0.4) * r2 * 1.2, y: c.y + sin(ang - 0.4) * r2 * 1.2)
+                        path.addQuadCurve(to: CGPoint(x: c.x + cos(ang) * r2, y: c.y + sin(ang) * r2), control: ctl)
+                        rr = r2
+                    }
+                    let w = R * (0.06 + rnd() * 0.10)
+                    // soft edges: the same swirl laid down wide and faint, then narrow and stronger
+                    for (k, al) in [(2.6, 0.07), (1.8, 0.12), (1.1, 0.18), (0.5, 0.26)] {
+                        ctx.setStrokeColor(col.copy(alpha: al) ?? col)
+                        ctx.setLineWidth(w * CGFloat(k))
+                        ctx.addPath(path); ctx.strokePath()
+                    }
+                }
+            case .splatter:
+                ctx.setFillColor(l); ctx.fill(ring(R))
+                for _ in 0..<150 {
+                    ctx.setFillColor(rnd() < 0.55 ? a : b)
+                    let ang = rnd() * 2 * .pi, dist = sqrt(rnd()) * R
+                    let sz = R * (0.006 + rnd() * rnd() * 0.05)
+                    ctx.saveGState()
+                    ctx.translateBy(x: c.x + cos(ang) * dist, y: c.y + sin(ang) * dist)
+                    ctx.rotate(by: rnd() * .pi)
+                    ctx.fillEllipse(in: CGRect(x: -sz, y: -sz * (0.4 + rnd() * 0.6), width: sz * 2, height: sz * (0.8 + rnd() * 1.2)))
+                    ctx.restoreGState()
+                }
+            case .clear:
+                // thinner-looking in the middle, denser toward the edge, like light through colored acrylic
+                let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                   colors: [a.copy(alpha: 0.30)!, a.copy(alpha: 0.55)!, a.copy(alpha: 0.85)!] as CFArray,
+                                   locations: [0, 0.75, 1])!
+                ctx.drawRadialGradient(g, startCenter: c, startRadius: 0, endCenter: c, endRadius: R, options: [])
+            case .picture:
+                if let art = p.art { ctx.draw(art, in: ring(R)) } else { ctx.setFillColor(a); ctx.fill(ring(R)) }
+                ctx.setFillColor(CGColor(gray: 0, alpha: 0.12)); ctx.fill(ring(R))
+            case .split:
+                ctx.setFillColor(a); ctx.fill(CGRect(x: 0, y: R, width: s, height: R))
+                ctx.setFillColor(b); ctx.fill(CGRect(x: 0, y: 0, width: s, height: R))
+            }
+        } else {
+            ctx.setFillColor(tint?.cgColor ?? CGColor(red: 0.038, green: 0.038, blue: 0.044, alpha: 1))
+            ctx.fill(ring(R))
+        }
+        ctx.restoreGState()
+
         let step = max(1.0, R / 160)
         ctx.setLineWidth(max(0.5, step * 0.5))
         var r = R * 0.38
@@ -394,7 +542,7 @@ enum Vinyl {
             r += step
         }
         ctx.setLineWidth(step * 1.8)
-        ctx.setStrokeColor(CGColor(gray: 0, alpha: tint == nil ? 0.6 : 0.35))
+        ctx.setStrokeColor(CGColor(gray: 0, alpha: pressing?.style == .picture ? 0.12 : colored ? 0.18 : 0.6))
         for f: CGFloat in [0.50, 0.61, 0.72, 0.84] { ctx.strokeEllipse(in: ring(R * f)) }
 
         ctx.setLineWidth(max(1, R * 0.014))
@@ -403,7 +551,9 @@ enum Vinyl {
         return ctx.makeImage()
     }
 
-    /// The light catching the grooves. It never rotates, which is what sells the spin.
+    /// The light catching the grooves, brightest along the line toward the lamp. It never rotates
+    /// with the record; it only turns when the window moves under the light.
+    static let sheenAngle: CGFloat = 0.85
     static func sheen(px: Int) -> CGImage? {
         guard px > 0, let ctx = context(px) else { return nil }
         let s = CGFloat(px), R = s / 2, c = CGPoint(x: R, y: R)
@@ -414,7 +564,8 @@ enum Vinyl {
         ctx.clip(using: .evenOdd)
         for deg in 0..<360 {
             let a = Double(deg) * .pi / 180
-            let w = pow(max(0, cos(2 * (a - 0.85))), 8) * 0.13 + pow(max(0, cos(2 * (a - 0.85))), 2) * 0.02
+            let k = max(0, cos(2 * (a - Double(sheenAngle))))
+            let w = pow(k, 8) * 0.13 + pow(k, 2) * 0.02
             guard w > 0.002 else { continue }
             ctx.setFillColor(CGColor(gray: 1, alpha: w))
             ctx.move(to: c)
@@ -422,6 +573,96 @@ enum Vinyl {
             ctx.closePath()
             ctx.fillPath()
         }
+        return ctx.makeImage()
+    }
+
+    /// The center label: the cover (or plain paper) with fine print running around the edge.
+    static func label(px: Int, art: CGImage?, text: String) -> CGImage? {
+        guard px > 0, let ctx = context(px) else { return nil }
+        let s = CGFloat(px), R = s / 2, c = CGPoint(x: R, y: R)
+        ctx.addEllipse(in: CGRect(x: 0, y: 0, width: s, height: s)); ctx.clip()
+        let ink: CGColor
+        if let art {
+            // fill the circle with the cover, cropped square
+            let side = CGFloat(min(art.width, art.height))
+            let crop = art.cropping(to: CGRect(x: (CGFloat(art.width) - side) / 2, y: (CGFloat(art.height) - side) / 2,
+                                               width: side, height: side)) ?? art
+            ctx.draw(crop, in: CGRect(x: 0, y: 0, width: s, height: s))
+            // a darker band around the edge so the print stays readable on any cover
+            let band = CGMutablePath()
+            band.addEllipse(in: CGRect(x: 0, y: 0, width: s, height: s))
+            band.addEllipse(in: CGRect(x: R * 0.25, y: R * 0.25, width: R * 1.5, height: R * 1.5))
+            ctx.addPath(band); ctx.setFillColor(CGColor(gray: 0, alpha: 0.42)); ctx.fillPath(using: .evenOdd)
+            ink = CGColor(gray: 1, alpha: 0.86)
+        } else {
+            ctx.setFillColor(CGColor(red: 0.91, green: 0.87, blue: 0.80, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: s, height: s))
+            ctx.setStrokeColor(CGColor(red: 0.25, green: 0.2, blue: 0.17, alpha: 0.35)); ctx.setLineWidth(max(1, R * 0.012))
+            ctx.strokeEllipse(in: CGRect(x: R * 0.25, y: R * 0.25, width: R * 1.5, height: R * 1.5))
+            ink = CGColor(red: 0.2, green: 0.16, blue: 0.13, alpha: 0.9)
+        }
+        // curved print, reading clockwise
+        ctx.textMatrix = .identity
+        let font = NSFont.systemFont(ofSize: R * 0.13, weight: .semibold)
+        let radius = R * 0.83
+        let circ = 2 * .pi * radius
+        var glyphs: [(CTLine, CGFloat)] = []
+        func measure(_ str: String) -> [(CTLine, CGFloat)] {
+            str.map { ch in
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: String(ch), attributes: [
+                    .font: font, .foregroundColor: NSColor(cgColor: ink) ?? .white]))
+                return (line, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+            }
+        }
+        let unit = measure(text)
+        let unitW = unit.reduce(0) { $0 + $1.1 }
+        guard unitW > 0 else { return ctx.makeImage() }
+        let reps = max(1, Int(circ / unitW))
+        for _ in 0..<reps { glyphs += unit }
+        let total = glyphs.reduce(0) { $0 + $1.1 }
+        let gap = max(0, (circ - total) / CGFloat(glyphs.count))
+        var a: CGFloat = 0
+        for (line, w) in glyphs {
+            let mid = a + (w / 2) / radius
+            ctx.saveGState()
+            ctx.translateBy(x: c.x + radius * sin(mid), y: c.y + radius * cos(mid))
+            ctx.rotate(by: -mid)
+            ctx.textPosition = CGPoint(x: -w / 2, y: -font.capHeight / 2)
+            CTLineDraw(line, ctx)
+            ctx.restoreGState()
+            a += (w + gap) / radius
+        }
+        return ctx.makeImage()
+    }
+
+    /// The platter under the record: the mat showing past the edge, and a machined rim with strobe dots.
+    /// `record` is the record's diameter as a fraction of the platter's.
+    static func platter(px: Int, mat: CGColor, darkRim: Bool, record: CGFloat) -> CGImage? {
+        guard px > 0, let ctx = context(px) else { return nil }
+        let s = CGFloat(px), R = s / 2, c = CGPoint(x: R, y: R)
+        func ring(_ r: CGFloat) -> CGRect { CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2) }
+        let rimIn = R * (record + (1 - record) * 0.42)
+        // rim: a metal band, lit from the top
+        let metal = darkRim ? (0.13, 0.22) : (0.52, 0.80)
+        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
+                              colors: [CGColor(gray: metal.1, alpha: 1), CGColor(gray: metal.0, alpha: 1)] as CFArray,
+                              locations: [0, 1])!
+        ctx.saveGState()
+        ctx.addEllipse(in: ring(R)); ctx.clip()
+        ctx.drawLinearGradient(grad, start: CGPoint(x: c.x, y: s), end: CGPoint(x: c.x, y: 0), options: [])
+        ctx.restoreGState()
+        // strobe dots around the rim
+        let dots = 90
+        let dotR = (R - rimIn) * 0.2
+        ctx.setFillColor(darkRim ? CGColor(gray: 0.5, alpha: 0.9) : CGColor(gray: 0.18, alpha: 0.75))
+        for i in 0..<dots {
+            let a = CGFloat(i) / CGFloat(dots) * 2 * .pi
+            let rr = (R + rimIn) / 2
+            ctx.fillEllipse(in: CGRect(x: c.x + cos(a) * rr - dotR, y: c.y + sin(a) * rr - dotR, width: dotR * 2, height: dotR * 2))
+        }
+        ctx.setStrokeColor(CGColor(gray: 0, alpha: 0.35)); ctx.setLineWidth(max(0.5, R * 0.004))
+        ctx.strokeEllipse(in: ring(rimIn))
+        // the mat
+        ctx.setFillColor(mat); ctx.fillEllipse(in: ring(rimIn - R * 0.002))
         return ctx.makeImage()
     }
 
@@ -451,53 +692,167 @@ enum Vinyl {
     }
 }
 
-// MARK: - Spinning disc (Core Animation, GPU-composited)
+// MARK: - Spinning disc
 
+/// How big the platter is next to the record it carries.
+let platterScale: CGFloat = 1.07
+
+struct PlatterLook: Equatable {
+    var mat: CGColor
+    var darkRim: Bool
+}
+
+/// The record (and its platter) spin on a Core Animation layer. Starting and stopping run frame by
+/// frame so the platter has weight: it takes a moment to come up to speed and coasts to a stop.
+/// At full speed it hands off to a repeating GPU animation, so steady play costs almost nothing.
 final class DiscNSView: NSView {
-    private let disc = CALayer(), label = CALayer(), hole = CALayer(), sheen = CALayer()
+    private let spinner = CALayer(), platterL = CALayer(), disc = CALayer(), label = CALayer(), hole = CALayer(), sheen = CALayer()
     private var lastPx = 0
-    private var spinning = false
-    private var duration = 0.0
+    private var duration = 5.0
     private var pending: DispatchWorkItem?
-    var art: NSImage? { didSet { updateLabel() } }
+
+    private var angle: CGFloat = 0
+    private var vel: CGFloat = 0       // 0 = stopped, 1 = full speed
+    private var target: CGFloat = 0
+    private var link: CADisplayLink?
+    private var lastT: CFTimeInterval = 0
+    private var steady = false
+    private var moveObservers: [NSObjectProtocol] = []
+
+    var art: NSImage? { didSet { if art !== oldValue { updateLabel() } } }
+    var labelText = "" { didSet { if labelText != oldValue { updateLabel() } } }
     var tint: NSColor? { didSet { if tint != oldValue, lastPx > 0 { redraw(lastPx) } } }
+    var pressing: Pressing? {
+        didSet {
+            guard pressing != oldValue else { return }
+            if lastPx > 0 { redraw(lastPx) }
+            if (pressing?.style == .picture) != (oldValue?.style == .picture) { updateLabel() }
+        }
+    }
+    var platter: PlatterLook? {
+        didSet { if platter != oldValue { needsLayout = true; if lastPx > 0 { redraw(lastPx) } } }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.addSublayer(disc)
-        disc.addSublayer(label)
-        disc.addSublayer(hole)
+        layer?.addSublayer(spinner)
+        spinner.addSublayer(platterL)
+        spinner.addSublayer(disc)
+        spinner.addSublayer(label)
+        spinner.addSublayer(hole)
         layer?.addSublayer(sheen)
         label.masksToBounds = true
-        label.contentsGravity = .resizeAspectFill
         label.borderColor = CGColor(gray: 0, alpha: 0.35)
         label.borderWidth = 0.5
         hole.backgroundColor = CGColor(red: 0.09, green: 0.085, blue: 0.08, alpha: 1)
         hole.borderColor = CGColor(gray: 1, alpha: 0.25)
         hole.borderWidth = 0.5
-        setDuration(5.0)
         updateLabel()
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    // MARK: spin
+
     func setDuration(_ d: Double) {
         guard d != duration else { return }
         duration = d
-        disc.removeAnimation(forKey: "spin")
-        disc.speed = 1; disc.timeOffset = 0; disc.beginTime = 0
-        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        spin.fromValue = 0
-        spin.toValue = -2 * Double.pi          // clockwise
-        spin.duration = d
-        spin.repeatCount = .infinity
-        disc.add(spin, forKey: "spin")
-        if !spinning {
-            let t = disc.convertTime(CACurrentMediaTime(), from: nil)
-            disc.speed = 0; disc.timeOffset = t
+        if steady { leaveSteady(); enterSteady() }
+    }
+
+    func setSpinning(_ on: Bool) {
+        let t: CGFloat = on ? 1 : 0
+        guard t != target else { return }
+        target = t
+        leaveSteady()
+        startLink()
+    }
+
+    private func setAngle(_ a: CGFloat) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        spinner.setValue(a, forKeyPath: "transform.rotation.z")
+        CATransaction.commit()
+    }
+
+    private func leaveSteady() {
+        guard steady else { return }
+        if let p = spinner.presentation()?.value(forKeyPath: "transform.rotation.z") as? CGFloat { angle = p }
+        spinner.removeAnimation(forKey: "spin")
+        setAngle(angle)
+        steady = false
+    }
+
+    private func enterSteady() {
+        let a = CABasicAnimation(keyPath: "transform.rotation.z")
+        a.fromValue = angle
+        a.toValue = angle - 2 * .pi           // clockwise
+        a.duration = duration
+        a.repeatCount = .infinity
+        spinner.add(a, forKey: "spin")
+        steady = true
+    }
+
+    private func startLink() {
+        guard link == nil, window != nil else { return }
+        let l = displayLink(target: self, selector: #selector(tick(_:)))
+        l.add(to: .main, forMode: .common)
+        link = l
+        lastT = 0
+    }
+
+    @objc private func tick(_ l: CADisplayLink) {
+        let now = l.timestamp
+        let dt = lastT == 0 ? 1.0 / 60 : min(0.05, now - lastT)
+        lastT = now
+        // about 0.9 s to come up to speed, about 1.6 s to coast down
+        if target > vel { vel = min(target, vel + CGFloat(dt / 0.9)) } else { vel = max(target, vel - CGFloat(dt / 1.6)) }
+        let eased = target > 0 ? vel * vel * (3 - 2 * vel) : vel * (2 - vel)
+        angle -= eased * 2 * .pi * CGFloat(dt / duration)
+        angle = angle.truncatingRemainder(dividingBy: 2 * .pi)
+        setAngle(angle)
+        if vel == target {
+            link?.invalidate(); link = nil
+            if target == 1 { enterSteady() }
         }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        moveObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        moveObservers = []
+        guard let w = window else { link?.invalidate(); link = nil; return }
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+            moveObservers.append(NotificationCenter.default.addObserver(forName: name, object: w, queue: .main) { [weak self] _ in
+                self?.updateLight()
+            })
+        }
+        updateLight()
+        if vel != target { startLink() }
+    }
+
+    deinit { moveObservers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    /// Picture a lamp above the middle of the screen: the shine on the grooves points at it,
+    /// so it swings around as you move the player.
+    private func updateLight() {
+        guard let w = window, let screen = w.screen ?? NSScreen.main else { return }
+        let r = w.convertToScreen(convert(bounds, to: nil))
+        let lamp = CGPoint(x: screen.frame.midX, y: screen.frame.maxY + screen.frame.height * 0.15)
+        let phi = atan2(lamp.y - r.midY, lamp.x - r.midX)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        sheen.setAffineTransform(CGAffineTransform(rotationAngle: phi - Vinyl.sheenAngle))
+        CATransaction.commit()
+    }
+
+    // MARK: drawing
+
+    private var recordRect: CGRect {
+        let b = bounds
+        guard platter != nil else { return b }
+        let rd = b.width / platterScale
+        return CGRect(x: (b.width - rd) / 2, y: (b.height - rd) / 2, width: rd, height: rd)
     }
 
     override func layout() {
@@ -505,18 +860,28 @@ final class DiscNSView: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         let b = bounds
         let scale = window?.backingScaleFactor ?? 2
-        disc.frame = b
-        sheen.frame = b
-        let lw = b.width * 0.36
-        label.frame = CGRect(x: (b.width - lw) / 2, y: (b.height - lw) / 2, width: lw, height: lw)
+        // keep the rotation while re-framing
+        let a = spinner.value(forKeyPath: "transform.rotation.z") as? CGFloat ?? 0
+        spinner.setValue(0, forKeyPath: "transform.rotation.z")
+        spinner.frame = b
+        spinner.setValue(a, forKeyPath: "transform.rotation.z")
+        platterL.frame = b
+        platterL.isHidden = platter == nil
+        let rr = recordRect
+        disc.frame = rr
+        sheen.setAffineTransform(.identity)
+        sheen.frame = rr
+        let lw = rr.width * 0.36
+        label.frame = CGRect(x: b.midX - lw / 2, y: b.midY - lw / 2, width: lw, height: lw)
         label.cornerRadius = lw / 2
-        let hw = max(2, b.width * 0.03)
-        hole.frame = CGRect(x: (b.width - hw) / 2, y: (b.height - hw) / 2, width: hw, height: hw)
+        let hw = max(2, rr.width * 0.03)
+        hole.frame = CGRect(x: b.midX - hw / 2, y: b.midY - hw / 2, width: hw, height: hw)
         hole.cornerRadius = hw / 2
-        for l in [disc, label, hole, sheen] { l.contentsScale = scale }
+        for l in [spinner, platterL, disc, label, hole, sheen] { l.contentsScale = scale }
         CATransaction.commit()
+        updateLight()
 
-        // While resizing, only redraw the grooves on big jumps (the GPU stretches in between),
+        // While resizing, only redraw on big jumps (the GPU stretches in between),
         // then once more at the exact size when the resizing settles.
         let px = Int(b.width * scale)
         guard px > 0, px != lastPx else { return }
@@ -533,38 +898,23 @@ final class DiscNSView: NSView {
 
     private func redraw(_ px: Int) {
         lastPx = px
+        let rpx = platter == nil ? px : Int(CGFloat(px) / platterScale)
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        disc.contents = Vinyl.grooves(px: px, tint: tint)
-        sheen.contents = Vinyl.sheen(px: px)
+        disc.contents = Vinyl.record(px: rpx, tint: pressing == nil ? tint : nil, pressing: pressing)
+        sheen.contents = Vinyl.sheen(px: rpx)
+        if let p = platter {
+            platterL.contents = Vinyl.platter(px: px, mat: p.mat, darkRim: p.darkRim, record: 1 / platterScale)
+        }
         CATransaction.commit()
     }
 
     private func updateLabel() {
+        // a picture disc already shows the cover, so its label is plain paper
+        let cover = pressing?.style == .picture ? nil : art?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let img = Vinyl.label(px: 480, art: cover, text: labelText)
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        if let art, let cg = art.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            label.contents = cg
-            label.backgroundColor = nil
-        } else {
-            label.contents = nil
-            label.backgroundColor = CGColor(red: 0.91, green: 0.87, blue: 0.80, alpha: 1)
-        }
+        label.contents = img
         CATransaction.commit()
-    }
-
-    func setSpinning(_ on: Bool) {
-        guard on != spinning else { return }
-        spinning = on
-        if on {
-            let paused = disc.timeOffset
-            disc.speed = 1
-            disc.timeOffset = 0
-            disc.beginTime = 0
-            disc.beginTime = disc.convertTime(CACurrentMediaTime(), from: nil) - paused
-        } else {
-            let t = disc.convertTime(CACurrentMediaTime(), from: nil)
-            disc.speed = 0
-            disc.timeOffset = t
-        }
     }
 }
 
@@ -572,11 +922,17 @@ struct Disc: NSViewRepresentable {
     var art: NSImage?
     var spinning: Bool
     var tint: NSColor? = nil
+    var pressing: Pressing? = nil
     var seconds: Double = 5.0
+    var labelText = ""
+    var platter: PlatterLook? = nil
     func makeNSView(context: Context) -> DiscNSView { DiscNSView() }
     func updateNSView(_ v: DiscNSView, context: Context) {
         if v.art !== art { v.art = art }
+        v.labelText = labelText
         v.tint = tint
+        v.pressing = pressing
+        v.platter = platter
         v.setDuration(seconds)
         v.setSpinning(spinning)
     }
@@ -781,6 +1137,13 @@ struct Geo {
     var armCenter: CGPoint { CGPoint(x: pivot.x, y: pivot.y - cw + armH / 2) }
     var outerR: CGFloat   { d * 0.462 }
     var innerR: CGFloat   { d * 0.215 }
+    /// The arm rests a little outboard, leaving room for the controls on the arc.
+    let rest: Double = -6
+    /// A point on a circle around the platter (degrees, clockwise from the right).
+    func arc(_ deg: Double, _ r: CGFloat) -> CGPoint {
+        let t = deg * .pi / 180
+        return CGPoint(x: c.x + r * CGFloat(cos(t)), y: c.y + r * CGFloat(sin(t)))
+    }
 
     func tip(_ deg: Double) -> CGPoint {
         let t = deg * .pi / 180
@@ -802,8 +1165,36 @@ struct Geo {
 
 // MARK: - Tonearm
 
+/// A tube that narrows from the pivot to the headshell.
+struct TaperedTube: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let top = r.width, bot = r.width * 0.55
+        p.move(to: CGPoint(x: r.midX - top / 2, y: r.minY))
+        p.addLine(to: CGPoint(x: r.midX + top / 2, y: r.minY))
+        p.addLine(to: CGPoint(x: r.midX + bot / 2, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.midX - bot / 2, y: r.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// The classic S-shaped arm: it leaves the pivot, swings out, and comes back in line at the headshell.
+struct SCurve: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let w = r.width * 0.5
+        p.move(to: CGPoint(x: r.midX, y: r.minY))
+        p.addCurve(to: CGPoint(x: r.midX, y: r.maxY),
+                   control1: CGPoint(x: r.midX + w, y: r.minY + r.height * 0.42),
+                   control2: CGPoint(x: r.midX - w, y: r.minY + r.height * 0.70))
+        return p
+    }
+}
+
 struct Tonearm: View {
     let g: Geo
+    var curved = false
     var body: some View {
         let d = g.d
         ZStack(alignment: .top) {
@@ -817,11 +1208,19 @@ struct Tonearm: View {
                 .frame(width: d * 0.064, height: d * 0.095)
                 .offset(y: g.cw - d * 0.122)
             // tube
-            Capsule()
-                .fill(silver)
-                .frame(width: max(1.8, d * 0.016), height: g.L - d * 0.085)
-                .shadow(color: .black.opacity(0.5), radius: d * 0.012, x: d * 0.012, y: d * 0.018)
-                .offset(y: g.cw)
+            Group {
+                if curved {
+                    SCurve()
+                        .stroke(silver, style: StrokeStyle(lineWidth: max(1.8, d * 0.016), lineCap: .round))
+                        .frame(width: d * 0.15, height: g.L - d * 0.085)
+                } else {
+                    TaperedTube()
+                        .fill(silver)
+                        .frame(width: max(2.4, d * 0.022), height: g.L - d * 0.085)
+                }
+            }
+            .shadow(color: .black.opacity(0.5), radius: d * 0.012, x: d * 0.012, y: d * 0.018)
+            .offset(y: g.cw)
             // headshell with a little finger lift
             ZStack(alignment: .topTrailing) {
                 RoundedRectangle(cornerRadius: d * 0.008, style: .continuous)
@@ -904,6 +1303,31 @@ struct Plinth<S: InsettableShape>: View {
     }
 }
 
+// MARK: - Dust cover
+
+struct DustCover: View {
+    let d: CGFloat
+    let size: CGSize
+    var body: some View {
+        let inset = d * 0.035
+        let shape = RoundedRectangle(cornerRadius: d * 0.075, style: .continuous)
+        ZStack {
+            shape.fill(Color(red: 0.05, green: 0.05, blue: 0.055).opacity(0.38))
+            // a long reflection across the acrylic
+            Rectangle()
+                .fill(LinearGradient(colors: [.white.opacity(0), .white.opacity(0.07), .white.opacity(0)],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(width: size.width * 0.22, height: size.height * 2)
+                .rotationEffect(.degrees(28))
+                .offset(x: -size.width * 0.18)
+                .clipShape(shape)
+            shape.strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
+        }
+        .frame(width: size.width - inset * 2, height: size.height - inset * 2)
+        .position(x: size.width / 2, y: size.height / 2)
+    }
+}
+
 // MARK: - Record mode
 
 struct Deck: View {
@@ -914,6 +1338,8 @@ struct Deck: View {
     @Environment(\.theme) private var theme
     @State private var dragAngle: Double?
     @State private var hover = false
+    @State private var lidClosed = false
+    @State private var lidTask: DispatchWorkItem?
 
     var body: some View {
         // Any window shape: the turntable scales to fit and sits centered; the body fills the rest.
@@ -927,7 +1353,7 @@ struct Deck: View {
         let behind = crate.prefix(5)        // the last five albums, fanned out behind the sleeve
         let spinning = sp.isPlaying && !(prefs.saveBattery && power.saving)
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            let target = sp.isPlaying ? g.angle(progress: sp.progress(ctx.date)) : 0
+            let target = sp.isPlaying ? g.angle(progress: sp.progress(ctx.date)) : g.rest
             let tip = g.tip(dragAngle ?? target)
             let _ = (Hotspots.arm = (CGPoint(x: g.pivot.x + ox, y: g.pivot.y + oy), CGPoint(x: tip.x + ox, y: tip.y + oy), max(10, d * 0.07)))
             ZStack(alignment: .topLeading) {
@@ -951,8 +1377,12 @@ struct Deck: View {
                 }
 
                 Disc(art: sp.art, spinning: spinning,
-                     tint: prefs.vinyl == .album ? sp.artTint : nil, seconds: prefs.spin.seconds)
-                    .frame(width: d, height: d)
+                     tint: prefs.vinyl == .album ? sp.artTint : nil,
+                     pressing: prefs.vinyl == .pressed ? sp.pressing : nil,
+                     seconds: prefs.spin.seconds,
+                     labelText: labelText,
+                     platter: PlatterLook(mat: prefs.finish.mat, darkRim: prefs.finish.darkRim))
+                    .frame(width: d * platterScale, height: d * platterScale)
                     .shadow(color: .black.opacity(0.55), radius: d * 0.025, x: -d * 0.01, y: d * 0.012)
                     .position(g.c)
 
@@ -971,7 +1401,7 @@ struct Deck: View {
                 .position(g.pivot)
                 .allowsHitTesting(false)
 
-                Tonearm(g: g)
+                Tonearm(g: g, curved: prefs.finish.curvedArm)
                     .rotationEffect(.degrees(dragAngle ?? target), anchor: g.anchor)
                     // swing only when the needle is dropped or lifted, so resizing never drags a stale animation along
                     .animation(dragAngle == nil ? .spring(response: 0.75, dampingFraction: 0.86) : nil,
@@ -1006,16 +1436,21 @@ struct Deck: View {
                     .lineLimit(1)
                     .allowsHitTesting(false)
                     Spacer(minLength: 4)
-                    HStack(spacing: 2 * k) {
-                        IconButton(symbol: "backward.fill", size: 9 * k) { sp.previous() }
-                        IconButton(symbol: sp.isPlaying ? "pause.fill" : "play.fill", size: 11.5 * k) { sp.playPause() }
-                        IconButton(symbol: "forward.fill", size: 9 * k) { sp.next() }
-                    }
                 }
                 .padding(.leading, g.left)
                 .padding(.trailing, d * 0.09)
                 .frame(width: g.W, height: g.textH)
                 .position(x: g.W / 2, y: g.textY + g.textH / 2)
+
+                // transport controls on an arc around the platter
+                let showControls = hover || !prefs.hoverControls
+                let rArc = d * 0.635
+                IconButton(symbol: "backward.fill", size: 9 * k, active: showControls) { sp.previous() }
+                    .position(g.arc(48, rArc)).opacity(showControls ? 1 : 0)
+                IconButton(symbol: sp.isPlaying ? "pause.fill" : "play.fill", size: 11.5 * k, active: showControls) { sp.playPause() }
+                    .position(g.arc(34, rArc)).opacity(showControls ? 1 : 0)
+                IconButton(symbol: "forward.fill", size: 9 * k, active: showControls) { sp.next() }
+                    .position(g.arc(20, rArc)).opacity(showControls ? 1 : 0)
 
                 // hover-only window controls, above the record
                 HStack(spacing: 0) {
@@ -1035,10 +1470,35 @@ struct Deck: View {
         .frame(width: size.width, height: size.height)
         .background(Plinth(shape: RoundedRectangle(cornerRadius: d * 0.10, style: .continuous),
                            glowSize: max(size.width, size.height) * 0.75))
+        // the smoked dust cover, lowered over the whole deck after a long pause
+        .overlay(alignment: .top) {
+            DustCover(d: d, size: size)
+                .mask(alignment: .top) { Rectangle().frame(height: lidClosed ? size.height : 0) }
+                .animation(.easeInOut(duration: 1.1), value: lidClosed)
+                .allowsHitTesting(false)
+        }
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.2), value: hover)
-        .onAppear { sp.want(sp.crate.prefix(5)) }
+        .onAppear { sp.want(sp.crate.prefix(5)); updateLid() }
         .onChange(of: sp.crate) { _, c in sp.want(c.prefix(5)) }
+        .onChange(of: sp.isPlaying) { _, _ in updateLid() }
+        .onChange(of: sp.loaded) { _, _ in updateLid() }
+        .onChange(of: prefs.dustCover) { _, _ in updateLid() }
+    }
+
+    private var labelText: String {
+        let speed = prefs.spin == .rpm45 ? "45 RPM" : "33⅓ RPM"
+        let parts = sp.loaded ? ["SIDE A", speed, sp.title.uppercased(), sp.artist.uppercased()] : ["SIDE A", speed]
+        return parts.joined(separator: "  ·  ") + "  ·  "
+    }
+
+    /// Open the lid the moment music plays; lower it after a while of silence.
+    private func updateLid() {
+        lidTask?.cancel()
+        if sp.isPlaying || !prefs.dustCover { lidClosed = false; return }
+        let work = DispatchWorkItem { if !sp.isPlaying && prefs.dustCover { lidClosed = true } }
+        lidTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
     }
 
     private func armGesture(_ g: Geo) -> some Gesture {
@@ -1046,7 +1506,7 @@ struct Deck: View {
             .onChanged { v in
                 let dx = v.location.x - g.pivot.x, dy = v.location.y - g.pivot.y
                 let deg = atan2(-Double(dx), Double(dy)) * 180 / .pi
-                dragAngle = min(max(deg, 0), g.innerA + 1.5)
+                dragAngle = min(max(deg, g.rest), g.innerA + 1.5)
             }
             .onEnded { _ in
                 guard let a = dragAngle else { return }
@@ -1078,7 +1538,9 @@ struct Pill: View {
         let _ = (Hotspots.arm = nil)
         HStack(spacing: 9) {
             Disc(art: sp.art, spinning: sp.isPlaying && !(prefs.saveBattery && power.saving),
-                 tint: prefs.vinyl == .album ? sp.artTint : nil, seconds: prefs.spin.seconds)
+                 tint: prefs.vinyl == .album ? sp.artTint : nil,
+                 pressing: prefs.vinyl == .pressed ? sp.pressing : nil,
+                 seconds: prefs.spin.seconds)
                 .frame(width: 28, height: 28)
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(sp.loaded ? sp.title : "Nothing spinning")
@@ -1162,6 +1624,7 @@ struct SettingsView: View {
                 Picker("Record", selection: $prefs.vinyl) {
                     Text("Classic black").tag(VinylColor.black)
                     Text("Album color").tag(VinylColor.album)
+                    Text("Pressed from the album").tag(VinylColor.pressed)
                 }
                 Toggle("Album sleeve", isOn: $prefs.showSleeve)
                 Toggle("Recent records behind the sleeve", isOn: $prefs.showCrate)
@@ -1175,6 +1638,8 @@ struct SettingsView: View {
                 Picker("Hide", selection: $prefs.hide) {
                     ForEach(HideRule.allCases) { Text($0.label).tag($0) }
                 }
+                Toggle("Show controls only on hover", isOn: $prefs.hoverControls)
+                Toggle("Lower the dust cover after a pause", isOn: $prefs.dustCover)
                 Toggle("Stop spinning on battery or Low Power Mode", isOn: $prefs.saveBattery)
                 Toggle("Float above other windows", isOn: $prefs.onTop)
                 Toggle("Launch at login", isOn: $login)
